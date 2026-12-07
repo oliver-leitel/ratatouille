@@ -9,6 +9,9 @@
   kueche abschmecken <id>          let the Abschmecker review one bon (headless, no edits)
   kueche warten [--max MIN]        wait for the running Koch/Abschmecker and report
   kueche status                    what is cooking right now / what was last
+  kueche zuschauen [<id>] [--abschmecker] [--zeilen N] [--befehl]
+                                   follow the log of the running (or last) Koch live; Strg+C stops
+                                   watching only; --befehl prints the tail / Get-Content command
   kueche anrichten <id>            PR title and description from a bon or dish
   kueche hausstandard [REPO]       Definition of Done for a repo
   kueche bonleiste [...]           start the board (same options as 'bonleiste')
@@ -359,7 +362,7 @@ def start(role, a):
         tcmd = (["tmux", "new-window", "-d", "-t", "kueche:", "-n", win, wrapped] if has else
                 ["tmux", "new-session", "-d", "-s", "kueche", "-n", win, wrapped])
         if subprocess.run(tcmd, capture_output=True).returncode == 0:
-            where = "tmux (zuschauen: tmux attach -t kueche)"
+            where = "tmux (zuschauen: kueche zuschauen oder tmux attach -t kueche)"
         else:
             use_tmux = False
     if not use_tmux:
@@ -367,7 +370,7 @@ def start(role, a):
                   if os.name == "nt" else {"start_new_session": True})
         subprocess.Popen(runner_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, **detach)
-        where = f"Hintergrund (Protokoll: {log})"
+        where = f"Hintergrund (zuschauen: kueche zuschauen; Protokoll: {log})"
     state = {"role": role, "name": name, "id": a.id, "repo": str(repo), "runner": runner, "log": str(log),
              "exit_file": str(exit_file), "started": time.time(), "timeout_min": timeout_min,
              "started_h": dt.datetime.now().strftime("%H:%M")}
@@ -528,6 +531,125 @@ def cmd_status(_a):
         print("Es kocht gerade niemand." + (f" Zuletzt: {last['role']} {last['id']}." if last else ""))
 
 
+# --- zuschauen: follow the log of a run (no tail, no tmux needed) --------------
+
+def find_run(role, bon_id=None):
+    """Run directory to watch: newest run of the bon; without a bon the running one, else the last finished."""
+    if not bon_id:
+        cur = load_state(CURRENT)
+        if cur and cur.get("role") == role and alive(cur):
+            return Path(cur["log"]).parent
+        last = next((r for r in reversed(journal_read()) if r.get("role") == role), None)
+        if not last:
+            return None
+        bon_id = last.get("id")
+    for d in sorted((STATE_DIR / "laeufe").glob("*"), reverse=True):  # names start with the timestamp
+        job = (load_state(d / "lauf.json") or {}).get("journal") or {}
+        if job.get("role") == role and job.get("id") == bon_id:
+            return d
+    return None
+
+
+def follow_command(log, lines):
+    if os.name == "nt":
+        quoted = str(log).replace("'", "''")
+        return f"Get-Content -Path '{quoted}' -Wait -Tail {lines} -Encoding UTF8"
+    return f"tail -n {lines} -f {shlex.quote(str(log))}"
+
+
+def emit(data):
+    """Print log bytes; characters the console cannot show are replaced instead of crashing."""
+    enc = sys.stdout.encoding or "utf-8"
+    sys.stdout.write(data.decode("utf-8", "replace").replace("\r\n", "\n").encode(enc, "replace").decode(enc))
+    sys.stdout.flush()
+
+
+def tail_start(log, lines):
+    """File position where the last `lines` lines begin (an unfinished last line counts as one)."""
+    try:
+        with open(log, "rb") as f:
+            end = pos = f.seek(0, os.SEEK_END)
+            data = b""
+            while pos and data.count(b"\n") <= lines:
+                step = min(pos, 65536)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
+    except OSError:
+        return 0
+    return end - sum(len(part) for part in data.splitlines(True)[-lines:]) if lines else end
+
+
+def follow(log, exit_file, lines, give_up):
+    """Print new complete lines until the exit file appears (True) or the time `give_up` passes (False)."""
+    pos, ino, rest = tail_start(log, lines), None, b""
+    while True:
+        done = exit_file.exists()  # look before reading: the log is complete once this file exists
+        try:
+            with open(log, "rb") as f:  # reopened each round, so rotating the file stays possible
+                st = os.fstat(f.fileno())
+                if (ino and st.st_ino != ino) or st.st_size < pos:  # rotated or truncated
+                    emit(rest + b"\n" if rest else b"")
+                    pos, rest = 0, b""
+                ino = st.st_ino
+                f.seek(pos)
+                for chunk in iter(lambda: f.read(65536), b""):
+                    pos += len(chunk)
+                    rest += chunk
+                    cut = rest.rfind(b"\n") + 1
+                    if cut:
+                        emit(rest[:cut])
+                        rest = rest[cut:]
+        except FileNotFoundError:
+            pass  # not created yet, or just being rotated
+        if done or time.time() > give_up:
+            emit(rest + b"\n" if rest else b"")
+            return done
+        time.sleep(0.5)
+
+
+def cmd_zuschauen(a):
+    role = "abschmecker" if a.abschmecker else "koch"
+    run_dir = find_run(role, a.id)
+    job = load_state(run_dir / "lauf.json") if run_dir else None
+    if not job:
+        nobody = "Kein Abschmecker am Pass" if a.abschmecker else "Kein Koch am Herd"
+        sys.exit(nobody + (f" (kein Lauf für {a.id})." if a.id else "."))
+    log, exit_file = Path(job["log"]), Path(job["exit"])
+    if a.befehl:
+        print(follow_command(log, a.zeilen))
+        return
+    bon_id = job["journal"]["id"]
+    started = (run_dir / "lauf.json").stat().st_mtime
+    print(f"== Zuschauen: {job['title']} (Strg+C beendet nur das Zuschauen)")
+    if os.name == "nt":
+        print(f"== Selbst in einem zweiten Terminal: {follow_command(log, a.zeilen)}")
+    sys.stdout.flush()
+    try:
+        done = follow(log, exit_file, a.zeilen, started + job["timeout_s"] + 300)  # same grace as alive()
+    except KeyboardInterrupt:
+        print(f"\nZuschauen beendet ({bon_id}).")
+        return
+    if not done:
+        print(f"Keine Rückmeldung mehr (Zeitlimit überschritten?). Bon {bon_id}, Protokoll: {log}")
+        return
+    rc = exit_file.read_text().strip()
+    for _ in range(10):  # the exit file may be seen before its content is written
+        if rc:
+            break
+        time.sleep(0.1)
+        rc = exit_file.read_text().strip()
+    seconds = max(0, round(exit_file.stat().st_mtime - started))
+    print(f"Fertig: Bon {bon_id}, Exit {rc or '?'}, Dauer {fmt_dur(seconds)}")
+
+
+def line_count(value):
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("muss 0 oder größer sein")
+    return n
+
+
 # --- bonleiste, check ---------------------------------------------------------
 
 def cmd_bonleiste(rest):
@@ -617,6 +739,12 @@ def main():
     p.add_argument("id"); p.add_argument("stufe", choices=TIERS); p.add_argument("--warum", help="reason, goes into the bon")
     p.set_defaults(f=cmd_stufe)
     p = sub.add_parser("status"); p.set_defaults(f=cmd_status)
+    p = sub.add_parser("zuschauen", help="follow the log of the running (or last) Koch live")
+    p.add_argument("id", nargs="?", help="bon id; default: the running run, else the last one")
+    p.add_argument("--abschmecker", action="store_true", help="watch the Abschmecker instead of the Koch")
+    p.add_argument("--zeilen", type=line_count, default=40, metavar="N", help="earlier lines to show first (default 40)")
+    p.add_argument("--befehl", action="store_true", help="only print the tail / PowerShell command")
+    p.set_defaults(f=cmd_zuschauen)
     p = sub.add_parser("kosten", help="run journal per bon (runs, duration, model)")
     p.add_argument("id", nargs="?"); p.add_argument("--seit", help="YYYY-MM-DD")
     p.add_argument("--detail", action="store_true"); p.set_defaults(f=cmd_kosten)

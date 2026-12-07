@@ -311,6 +311,8 @@ function show(i, titles) {
   if (i.updated) meta.push("Geändert " + ago(i.updated));
   if (i.kids_total) meta.push(`Teilaufgaben: ${i.kids_done}/${i.kids_total} erledigt`);
   meta.forEach((t) => b.append(el("div", "hint", t)));
+  if (i.column === "doing" || (i.runs && i.runs.length))
+    b.append(el("div", "hint", `Protokoll verfolgen: kueche zuschauen ${i.id}`));
   if (i.runs && i.runs.length) {
     const sec = i.runs.reduce((a, r) => a + (r.seconds || 0), 0);
     const dur = (s) => (s >= 60 ? Math.round(s / 60) + " min" : s + " s");

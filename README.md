@@ -53,6 +53,14 @@ berichtet. Immer nur einer am Herd. Der Koch darf im Repo Dateien schreiben und
 die Shell benutzen; `git push` und `gh` sind gesperrt (einstellbar in der Config).
 In VS Code wählst du die Agents im Auswahlmenü und wechselst selbst.
 
+**Zuschauen ohne tmux** (auch unter Windows): `kueche zuschauen` in einem zweiten
+Terminal zeigt die letzten 40 Zeilen (`--zeilen N`) vom Protokoll des laufenden
+(sonst des letzten) Kochs und folgt ihm bis zum Ende; dann Exit-Code und Dauer.
+`kueche zuschauen <bon-id>` wählt den Bon, `--abschmecker` die
+Abschmecker-Session. Strg+C beendet nur das Zuschauen. `--befehl` gibt den
+Befehl zum Selbststarten aus: unter Linux/macOS `tail -n 40 -f <protokoll.log>`,
+in PowerShell `Get-Content -Path <protokoll.log> -Wait -Tail 40 -Encoding UTF8`.
+
 Modelle stehen in `~/.config/ratatouille/config` (`model.koch=...`); danach
 `install.sh` erneut ausführen.
 
@@ -86,6 +94,7 @@ kueche bon "Idee …"        # schnell festhalten (Planungs-Repo); --ticket ABC-
 kueche kochen <id>         # Koch kocht einen Bon (headless), wartet bis zu 10 min
 kueche abschmecken <id>    # Abschmecker prüft einen Bon (headless, ohne Änderungen)
 kueche warten | status     # auf den laufenden Koch warten / was läuft gerade
+kueche zuschauen [bon-id]  # Protokoll des Kochs live verfolgen (--abschmecker, --zeilen N, --befehl)
 kueche stufe <bon> leicht|normal|schwer --warum "..."   # Modellstufe für den Koch (model.koch.leicht/.schwer in der config); bei Fehlschlag eine Stufe höher
 # Küchenchef heißt Remy; die Köche haben eigene Namen (Remy, Linguini, ...; Liste: names.koch / names.abschmecker in der config)
 kueche kosten [bon-id]      # Lauf-Journal: Läufe, Dauer, Modell pro Bon (keine Credits; die kennt nur die Abrechnung des Anbieters)
